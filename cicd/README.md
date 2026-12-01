@@ -157,15 +157,16 @@ A hosted agent is your own code (Microsoft Agent Framework, LangGraph, or any fr
 
 ### To verify on the first live run
 
-The hosted path is unit-tested and dry-run validated, and a hosted agent (Microsoft Agent Framework, hybrid search tool) has been released through live dev and test Foundry projects with these results:
+The hosted path is unit-tested and dry-run validated, and a hosted agent (Microsoft Agent Framework, hybrid search tool) has been released live through dev and test (G1 → G2 → G3 → test deploy → identity personas → G4 → approval packet → G5) with these results:
 
 - [x] **Evaluation (G3) can target a hosted version** (`azure_ai_agent` target with name and version): two suites, 118 cases, against the dev version. It caught a real gap (a must-pass privacy case) that a rule in the agent's instructions fixed.
-- [ ] **Red teaming (G4) can target a hosted version.**
+- [x] **Red teaming (G4) can target a hosted version:** 108 attacks in about 10 minutes, with the same label/score disagreements as for prompt agents (see G4).
 - [x] **Smoke checks reach the new version.** Hosted agents answer only on their own endpoint (`{project}/agents/{name}/endpoint/protocols/openai`), so `smoke.py` opens it with `get_openai_client(agent_name=…)` (a preview operation) and still pins the version with `agent_reference`; an unknown version returns 404, so the pin is honored.
+- [x] **Identity personas reach a hosted version:** *Foundry User* on the test project is enough to call it; an identity with no role gets 403.
 - [x] **Promotion by digest with one shared registry:** test ran the exact digest dev built, with nothing copied.
 - [x] **Creating the agent in a new project** (its first version in test) works, and it becomes active in under a minute.
-- [ ] **UAT ratings and trace harvesting find hosted traces.** Both read `invoke_agent` spans from App Insights `dependencies`; hosted agents also log to `requests` (`azure.ai.agentserver.*`), so the KQL may need that table.
-- [ ] **A rebuilt identical commit** creates a new version only when the digest changes. Docker builds are rarely byte-identical, so expect one new version per release.
+- [ ] **UAT ratings on hosted traces.** Hosted calls do reach the test App Insights as `invoke_agent` spans in `dependencies` with the agent name and version (what UAT and harvest read; the agent server also logs to `requests`). Still to check: a tester's rating in the portal on a hosted trace is counted.
+- [x] **A rebuilt identical commit gets a new digest**, so a new version and a fresh G3 (about 25 minutes). A push to `main` and a release tag on the same commit therefore evaluate it twice; tag releases from a commit whose `main` run you don't need, or accept the cost.
 - [ ] **Separate registries per environment:** each pipeline identity can import into its environment's registry (not exercised with one shared registry).
 - [x] **Runtime identity:** each hosted agent gets its own Entra identity **per project** (`instance_identity` on the version; the same across versions). Grant it data roles on what its code reads (for example **Search Index Data Reader**); model calls through the project worked without an extra role. Because the identity only exists once the agent is created, **the first deploy to a new environment fails its smoke checks** if the code reads data: grant the role to the identity shown on the new version, then re-run the deploy. Protocol `responses` version `2.0.0` works with `agent-framework-foundry-hosting`.
 

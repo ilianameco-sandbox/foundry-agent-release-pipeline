@@ -60,6 +60,6 @@ Live gates need `az login` (or OIDC in Actions) with the **Foundry User** role o
 ## Scope and limitations
 
 - **Prompt and hosted agents.** Hosted agents are built into one container image, scanned, and promoted by digest, so prod runs the exact image that passed test. See [Hosted agents](cicd/README.md#hosted-agents).
-- **Hosted path not yet proven against live Azure.** It is unit-tested and dry-run validated. Run one hosted release through a non-production Foundry project first and check the items in [To verify on the first live run](cicd/README.md#to-verify-on-the-first-live-run).
+- **Hosted path proven through dev and test.** A hosted agent has passed every gate up to sign-off on live Azure (G3, G4, identity personas, approval packet). A tester's UAT rating on a hosted trace, separate per-environment registries and the first prod deploy are still to confirm: see [To verify on the first live run](cicd/README.md#to-verify-on-the-first-live-run).
 - **Identity persona tests prove what the agent's tools enforce.** They show whether a role may use the agent, and what it sees, only as far as the tools act as the caller. See [Identity persona tests](cicd/README.md#identity-persona-tests).
 - **Thresholds are starting points.** Agree the pass bars, red-team limits and residency rules with the agent's owners and Responsible AI reviewers before the first production release.
