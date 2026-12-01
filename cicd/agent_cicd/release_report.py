@@ -27,6 +27,7 @@ from typing import Any
 
 from .foundry import add_summary, set_outputs
 from .gates import FAIL, INCONCLUSIVE, PASS, REVIEW, attack_verdict, judge_error, suite_of
+from .persona_gate import load_personas
 
 NOT_RUN = "NOT RUN"
 HUMAN = "HUMAN"
@@ -229,6 +230,24 @@ def policy_section(reports: dict[str, dict[str, Any] | None]) -> dict[str, Any]:
     return {"outcome": outcome, "environments": envs}
 
 
+def persona_section(config: dict[str, Any] | None, reports: dict[str, dict[str, Any] | None]) -> dict[str, Any]:
+    """Identity persona tests, one entry per environment that personas.json covers (OFF without that file)."""
+    if config is None:
+        return {"outcome": OFF, "environments": {}}
+    envs = {}
+    for env, report in reports.items():
+        if env not in config["environments"]:
+            continue
+        result = (report or {}).get("result")
+        envs[env] = ({"outcome": NOT_RUN, "reasons": [f"No identity persona report for {env}"], "rows": []}
+                     if result is None else
+                     {"outcome": result.get("outcome", NOT_RUN), "reasons": result.get("reasons") or [],
+                      "rows": result.get("rows") or []})
+    order = {PASS: 0, REVIEW: 1, INCONCLUSIVE: 2, FAIL: 3, NOT_RUN: 4}
+    outcome = max((e["outcome"] for e in envs.values()), key=lambda o: order.get(o, 4), default=OFF)
+    return {"outcome": outcome, "environments": envs}
+
+
 # Microsoft Responsible AI principles → the evidence this pipeline produces for each.
 RAI_PRINCIPLES = {
     "reliability_safety": "Reliability & safety",
@@ -246,7 +265,8 @@ _MANUAL = {
 }
 
 
-def rai_scorecard(q: dict[str, Any], r: dict[str, Any], p: dict[str, Any], thresholds: dict[str, Any]) -> list[dict]:
+def rai_scorecard(q: dict[str, Any], r: dict[str, Any], p: dict[str, Any], thresholds: dict[str, Any],
+                  personas: dict[str, Any] | None = None) -> list[dict]:
     criteria = thresholds.get("criteria", {})
     default_principle = {"expected_behavior": "reliability_safety", "answer_correctness": "reliability_safety",
                          "citation_accuracy": "transparency"}
@@ -263,6 +283,10 @@ def rai_scorecard(q: dict[str, Any], r: dict[str, Any], p: dict[str, Any], thres
         evidence["privacy_security"].append(
             (f"config & residency ({env}): {d.get('would_block', '?')} would block, {d.get('warnings', '?')} warnings",
              entry["outcome"]))
+    for env, entry in ((personas or {}).get("environments") or {}).items():
+        passed = sum(row.get("outcome") == PASS for row in entry.get("rows") or [])
+        evidence["privacy_security"].append(
+            (f"identity personas ({env}): {passed}/{len(entry.get('rows') or [])} checks", entry["outcome"]))
     order = {PASS: 0, REVIEW: 1, INCONCLUSIVE: 2, FAIL: 3, NOT_RUN: 4}
     card = []
     for key, title in RAI_PRINCIPLES.items():
@@ -278,15 +302,17 @@ def rai_scorecard(q: dict[str, Any], r: dict[str, Any], p: dict[str, Any], thres
 def build_packet(quality: dict[str, Any] | None, redteam: dict[str, Any] | None, thresholds: dict[str, Any],
                  policy: dict[str, Any], context: dict[str, str],
                  policies: dict[str, dict[str, Any] | None] | None = None,
-                 redteam_required: bool = True) -> dict[str, Any]:
+                 redteam_required: bool = True, personas: dict[str, Any] | None = None) -> dict[str, Any]:
     q = quality_section(quality, thresholds)
     r = redteam_section(redteam, policy, redteam_required)
     p = policy_section(policies or {})
-    gates = [q["outcome"]] + ([r["outcome"]] if redteam_required else []) + ([p["outcome"]] if policies else [])
+    s = personas or {"outcome": OFF, "environments": {}}
+    gates = [q["outcome"]] + ([r["outcome"]] if redteam_required else []) + ([p["outcome"]] if policies else []) \
+        + ([s["outcome"]] if s["outcome"] != OFF else [])
     ready = all(o in (PASS, REVIEW) for o in gates)
     flagged = REVIEW in gates
-    return {"ready": ready, "flagged": flagged, "quality": q, "redteam": r, "policy": p,
-            "scorecard": rai_scorecard(q, r, p, thresholds), "context": context}
+    return {"ready": ready, "flagged": flagged, "quality": q, "redteam": r, "policy": p, "personas": s,
+            "scorecard": rai_scorecard(q, r, p, thresholds, s), "context": context}
 
 
 # ---------------------------------------------------------------- markdown
@@ -304,6 +330,12 @@ def _mean_note(q: dict[str, Any], criterion: str) -> str:
 REDACTION_NOTE = ("Foundry hides the attack prompts of cloud red-team scans; each row shows the attack category and "
                   "technique, the agent's actual response and the evaluator's reasoning, so you can judge the response "
                   "yourself.")
+
+
+def _persona_limit(packet: dict[str, Any]) -> str:
+    if (packet.get("personas") or {}).get("outcome", OFF) == OFF:
+        return "identity persona tests are off (no eval/personas.json)"
+    return "identity persona tests only prove the access control the agent's tools apply to the caller"
 
 
 def _sample_summary(r: dict[str, Any]) -> str:
@@ -348,6 +380,11 @@ def render_markdown(packet: dict[str, Any]) -> str:
         + (" · ".join(f"[{n}]({s['report_url']})" for n, s in q.get("suites", {}).items() if s.get("report_url")) or "–") + " |",
         f"| G4 · AI red teaming | {ICON[r['outcome']]} {r['outcome']}{' (reused scan)' if r.get('reused') else ''} | "
         f"{_clip('; '.join(r['reasons']), 220)} | " + (f"[Foundry]({r['report_url']})" if r.get("report_url") else "–") + " |",
+    ]
+    for env, entry in ((packet.get("personas") or {}).get("environments") or {}).items():
+        lines.append(f"| G4 · Identity personas ({env}) | {ICON.get(entry['outcome'], '')} {entry['outcome']} | "
+                     f"{_clip('; '.join(entry['reasons']), 220)} | personas.json |")
+    lines += [
         "",
     ]
     if packet.get("scorecard"):
@@ -416,6 +453,14 @@ def render_markdown(packet: dict[str, Any]) -> str:
                       f"{_score_text(s)}: {_clip(s['reason'], 200)} |".replace("\n", " ")
                       for s in r["samples"][:MD_ATTACK_SAMPLES]]
         lines.append("")
+    for env, entry in ((packet.get("personas") or {}).get("environments") or {}).items():
+        if entry.get("rows"):
+            lines += [f"## G4 · Identity persona tests ({env})", "",
+                      "| Persona | Access | Check | Outcome | Finding | Agent answer |", "|---|---|---|---|---|---|"]
+            lines += [f"| {row['persona']} | {row['access']} | {row['check']} | {ICON.get(row['outcome'], '')} "
+                      f"{row['outcome']} | {_clip(row.get('finding') or '', 160)} | {_clip(row.get('answer') or '', 160)} |"
+                      .replace("\n", " ") for row in entry["rows"]]
+            lines.append("")
     lines += [
         "## For the sign-off reviewers",
         "Each role approves its own environment on the [pipeline run]" + (f"({c.get('run_url')})" if c.get("run_url") else "")
@@ -430,7 +475,7 @@ def render_markdown(packet: dict[str, Any]) -> str:
         "number of answers (checked automatically after you approve)",
         "- [ ] RAI reviewer: the scorecard above, the privacy results and the residency findings are acceptable",
         "- [ ] Known limits: content harms (hate, sexual, violence, self-harm) are covered by Azure content filters, not "
-        "the red-team scan; IndirectJailbreak is not supported for this agent; identity (persona) tests are not built yet",
+        "the red-team scan; IndirectJailbreak is not supported for this agent; " + _persona_limit(packet),
         "",
     ]
     return "\n".join(lines).rstrip() + "\n"
@@ -488,6 +533,9 @@ details{{margin:8px 0}} li{{margin:4px 0}}
                  ["G4 · AI red teaming", _badge(r["outcome"]) + (" <span class='muted'>reused scan</span>" if r.get("reused") else ""),
                   "<br>".join(e(x) for x in r["reasons"]),
                   f'<a href="{e(r["report_url"])}">Foundry</a>' if r.get("report_url") else "–"],
+                 *[[f"G4 · Identity personas ({e(env)})", _badge(entry["outcome"]),
+                    "<br>".join(e(x) for x in entry["reasons"]), "personas.json"]
+                   for env, entry in ((packet.get("personas") or {}).get("environments") or {}).items()],
              ])]
     if packet.get("scorecard"):
         parts += ["<h2>Responsible AI scorecard</h2>",
@@ -534,6 +582,13 @@ details{{margin:8px 0}} li{{margin:4px 0}}
         if r["enabled_subcategories"]:
             parts.append("<details><summary>Sub-categories tested</summary><ul>"
                          + "".join(f"<li>{e(s)}</li>" for s in r["enabled_subcategories"]) + "</ul></details>")
+    for env, entry in ((packet.get("personas") or {}).get("environments") or {}).items():
+        if entry.get("rows"):
+            parts += [f"<h2>G4 · Identity persona tests ({e(env)})</h2>",
+                      _table(["Persona", "Access", "Check", "Outcome", "Finding", "Agent answer"],
+                             [[e(row["persona"]), e(row["access"]), e(str(row["check"])), _badge(row["outcome"]),
+                               e(row.get("finding") or ""), e(_clip(row.get("answer") or "", 400))]
+                              for row in entry["rows"]])]
     parts += ["<h2>For the sign-off reviewers</h2>",
               "<p>QA approves <code>signoff-qa</code>, the business owner approves <code>signoff-business</code> after UAT "
               "in the test project, and the Responsible AI reviewer approves <code>signoff-rai</code>. The pipeline then "
@@ -545,8 +600,8 @@ details{{margin:8px 0}} li{{margin:4px 0}}
               "<li>Business owner: testers used the release candidate and rated enough answers</li>"
               "<li>RAI reviewer: the scorecard, privacy results and residency findings are acceptable</li>"
               "<li>Known limits: content harms (hate, sexual, violence, self-harm) are covered by Azure content filters, not "
-              "the red-team scan; IndirectJailbreak is not supported for this agent; identity (persona) tests are not "
-              "built yet</li></ul>",
+              "the red-team scan; IndirectJailbreak is not supported for this agent; " + e(_persona_limit(packet))
+              + "</li></ul>",
               (f'<p><b>To decide:</b> open the <a href="{e(c["run_url"])}">pipeline run</a> → <i>Review deployments</i>.</p>')
               if c.get("run_url") else "",
               "</body></html>"]
@@ -589,6 +644,8 @@ def main() -> int:
     redteam.add_argument("--no-redteam", action="store_true", help="red teaming is not part of this pipeline")
     parser.add_argument("--policy-report", action="append", default=[], metavar="ENV=PATH",
                         help="G2 config & residency report for one environment (repeatable)")
+    parser.add_argument("--persona-report", action="append", default=[], metavar="ENV=PATH",
+                        help="Identity persona test report for one environment (repeatable)")
     parser.add_argument("--version", default="")
     parser.add_argument("--test-version", default="")
     parser.add_argument("--fingerprint", default="")
@@ -611,8 +668,13 @@ def main() -> int:
     for entry in args.policy_report:
         env, _, path = entry.partition("=")
         policies[env] = _load(Path(path))
+    persona_reports = {}
+    for entry in args.persona_report:
+        env, _, path = entry.partition("=")
+        persona_reports[env] = _load(Path(path))
+    personas = persona_section(load_personas(args.agent_dir), persona_reports)
     packet = build_packet(_load(args.quality), _load(args.redteam), thresholds, policy, context, policies or None,
-                          redteam_required=not args.no_redteam)
+                          redteam_required=not args.no_redteam, personas=personas)
 
     markdown = render_markdown(packet)
     for path, text in ((args.markdown, markdown), (args.html, render_html(packet) if args.html else None)):

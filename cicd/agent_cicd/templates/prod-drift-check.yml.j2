@@ -85,3 +85,22 @@ jobs:
           elif [ -n "$number" ]; then
             gh issue close "$number" --comment "Prod matches ${{ steps.tag.outputs.tag }} again."
           fi
+      # Continuous evaluation scores a sample of real prod responses (eval/monitoring.json); flag a drop in quality.
+      - name: Live traffic quality (continuous evaluation)
+        id: live
+        continue-on-error: true
+        run: |
+          git checkout "${{ steps.tag.outputs.tag }}" -- "$AGENT_DIR/eval" 2>/dev/null || true
+          python -m agent_cicd.monitor --agent-dir "$AGENT_DIR" --env prod --results --hours 24 \
+            --report out/live.json > out/live.md
+      - name: Open or update the live quality issue
+        if: steps.live.outputs.alerts != '' && steps.live.outputs.alerts != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Live quality: ${AGENT_DIR#agents/}"
+          gh label create live-quality --color fbca04 --description "Prod pass rate below monitoring.json" 2>/dev/null || true
+          number=$(gh issue list --state open --label live-quality --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -n1)
+          if [ -z "$number" ]; then gh issue create --title "$title" --label live-quality --body-file out/live.md
+          else gh issue comment "$number" --body-file out/live.md; fi

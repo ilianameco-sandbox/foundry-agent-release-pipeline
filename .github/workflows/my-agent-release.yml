@@ -8,7 +8,7 @@
 #   G3  quality-gate      push to main + release tags: Foundry evaluation of the dev version, incl. privacy (PII),
 #                         protected material and groundedness; reused when agent, cases and judges are unchanged
 #   --  deploy-test       release tags (or manual force_redteam): the release candidate goes to the test/UAT project
-#   G4  redteam-gate      AI red teaming of the test version (identity persona tests are not built yet)
+#   G4  redteam-gate      AI red teaming of the test version (identity persona tests run in each deploy: eval/personas.json)
 #   --  release-packet    one approval packet: every gate, residency findings, Responsible AI scorecard
 #   G5  signoff-*         release tags: each role approves its own GitHub environment (QA, Business owner (UAT) and Responsible AI reviewer);
 #       uat-evidence      after the Business owner (UAT) sign-off: checks testers rated enough answers of the test version
@@ -91,6 +91,8 @@ jobs:
           python -m agent_cicd.redteam_gate --agent-dir "$AGENT_DIR" --env dev --validate-only
           python -m agent_cicd.smoke --agent-dir "$AGENT_DIR" --env dev --validate-only
           python -m agent_cicd.policy_gate --agent-dir "$AGENT_DIR" --validate-only
+          python -m agent_cicd.monitor --agent-dir "$AGENT_DIR" --validate-only
+          python -m agent_cicd.persona_gate --agent-dir "$AGENT_DIR" --validate-only
           python -m agent_cicd.uat_evidence --agent-dir "$AGENT_DIR" --validate-only
           python -m agent_cicd.release_decision --agent-dir "$AGENT_DIR" --validate-only
 
@@ -252,7 +254,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: true
         with:
-          pattern: "{quality-gate-report,redteam-gate-report,policy-report-dev,policy-report-test}"
+          pattern: "{quality-gate-report,redteam-gate-report,policy-report-dev,policy-report-test,persona-report-dev,persona-report-test}"
           path: cicd/in
           merge-multiple: true
       - name: Build the approval packet
@@ -262,7 +264,7 @@ jobs:
         run: >-
           python -m agent_cicd.release_report --agent-dir "$AGENT_DIR"
           --quality in/quality.json --redteam in/redteam.json
-          --policy-report dev=in/policy-dev.json --policy-report test=in/policy-test.json
+          --policy-report dev=in/policy-dev.json --policy-report test=in/policy-test.json --persona-report dev=in/personas-dev.json --persona-report test=in/personas-test.json
           --agent-name "${{ needs.deploy-dev.outputs.agent_name }}"
           --version "${{ needs.deploy-dev.outputs.agent_version }}"
           --test-version "${{ needs.deploy-test.outputs.agent_version }}"

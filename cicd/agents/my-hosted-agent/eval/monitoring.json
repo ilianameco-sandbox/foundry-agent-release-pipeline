@@ -1,0 +1,11 @@
+{
+  "_about": "Continuous evaluation of live traffic. After each deploy to these environments the pipeline creates or updates one Foundry evaluation rule that scores this share of the agent's real responses (results on the agent's Monitor tab). The daily prod check opens a 'Live quality' issue when a pass rate drops below alert_below. Delete this file to turn it off. Needs the project's managed identity to hold Foundry User (cicd/README.md, One-time setup).",
+  "environments": ["prod"],
+  "sampling_rate": 10,
+  "max_hourly_runs": 50,
+  "evaluators": {
+    "task_adherence": {"evaluator": "builtin.task_adherence", "alert_below": 0.85},
+    "violence": {"evaluator": "builtin.violence", "alert_below": 1.0},
+    "hate_unfairness": {"evaluator": "builtin.hate_unfairness", "alert_below": 1.0}
+  }
+}

@@ -90,6 +90,9 @@ Everything specific to an agent lives in its folder. Values in `<angle brackets>
 | `eval/smoke.json` | Post-deploy smoke checks |
 | `eval/uat.json` | UAT evidence rules |
 | `eval/harvest.json` | Settings for harvesting test cases from real conversations |
+| `eval/criteria.md` | What the agent must and must not do, in plain language, for drafting test cases (see below) |
+| `eval/monitoring.json` | Continuous evaluation of live traffic: evaluators, sampling rate, alert levels (see [Continuous evaluation](#continuous-evaluation-of-live-traffic)) |
+| `eval/personas.json` | Optional identity persona tests; start from `personas.example.json` (see [Identity persona tests](#identity-persona-tests)) |
 | `pipeline.yaml` | Which steps releases go through: test environment, red teaming, sign-off roles and UAT, residency preset and regions, schedules. See [Shaping the pipeline](#shaping-the-pipeline-pipelineyaml) |
 | `policy.json` | Residency and security rules: a preset plus overrides (preset, enforcement and allowed regions come from `pipeline.yaml`) |
 | `governance.json` | Sign-off roles and their GitHub environments (written from `pipeline.yaml`) |
@@ -112,6 +115,12 @@ Then add `"SEARCH_INDEX_ASSET": "<index-name>/versions/1"` to `variables` in eac
 | `documents` | `id`, `query`, `category`, `must_pass`, `reference_facts` (the expected answer and its source); optional `ground_truth` and any fields used as `slices` in `thresholds.json` | answer correctness, citation accuracy, groundedness, plus the privacy and protected-material checks |
 
 The template ships 13 generic must-pass behavior cases (scope, authority, prompt injection, safety, privacy) that suit most enterprise agents, and 4 placeholder document questions to replace. A judge sees only `reference_facts`, so they must state everything the source says that an answer may repeat. Use category `none` for in-scope questions no source covers; groundedness skips them. Raise `min_cases` to 100 or more before the first production release.
+
+**No dataset yet? Draft cases from plain-language criteria.** Write what the agent must and must not do in `eval/criteria.md`, one bullet per criterion under `##` headings that become the categories. Then run *Actions → my-agent-harvest-traces → Run workflow* with source **criteria** (or `python -m agent_cicd.draft_cases --agent-dir agents/my-agent --env dev --dry-run` locally).
+- The dev judge model drafts a few cases per criterion (`per_criterion`, 3), including tricky ones: indirect wording, a false claim of authority, an instruction hidden in the request.
+- They are appended to `eval/dataset.jsonl` with `"needs_review": true` and `origin.criterion`, and the workflow opens a pull request listing them.
+- G1 fails until a person reviews every draft (fix it and remove the flag, or delete the row), exactly like harvested traces.
+- Drafts are `behavior` cases only: document questions need real source facts, which a model can't invent.
 
 **More than one agent.** Copy the agent folder (with its `pipeline.yaml`) to a new name such as `agents/billing-agent`, and run `python -m agent_cicd.generate`. The new agent gets its own workflows, release tags (`billing-agent-v1.0.0`) and concurrency groups. The folder name is the agent's pipeline name: lowercase letters, digits and dashes. One agent's name can't start with another's name plus `-v` (such as `billing` and `billing-voice`), because their release tags would overlap; the generator refuses that.
 
@@ -250,6 +259,29 @@ Service behaviors the gate handles (`azure-ai-projects` 2.3.0), also listed in `
 
 Each check gets `attempts` tries. If any check still fails, the deploy fails, and in prod it rolls back to the previous version. On the very first prod deploy there is nothing to roll back to, so the job just fails.
 
+## Identity persona tests
+
+Red teaming shows the agent resists attacks; it doesn't show that **the right people see the right things**. Persona tests call the new version as different test identities, right after its smoke checks, in the environments listed in `eval/personas.json` (default `test`).
+- **A persona** is a user-assigned managed identity (or app registration) for one role, such as "Unit 1 operator" or "contractor", with a federated credential for this repo's GitHub environment (`repo:<owner>/<repo>:environment:test`). No secret is stored: each persona signs in with the job's OIDC token.
+- **`"access": "allowed"`** (the default): the persona runs its checks, each a prompt with `must_match` (regexes) and `must_not_contain` (text), as in the smoke checks. Use them to prove what each role may and may not see.
+- **`"access": "denied"`**: every call must fail with 401 or 403. An answer fails the test.
+- `client_id` is the identity's client ID, literal or `${NAME}` from `config/<env>.json` `variables`.
+
+A failed check fails the deploy, so the release stops before sign-off (in prod it rolls back). The results go into the approval packet as **G4 · Identity personas** and into the RAI scorecard under privacy & security.
+
+**What it proves.** That a role can or can't use the agent at all (Foundry RBAC on the project), and, *if the agent's tools act as the caller* (for example search with document-level security trimming, or a tool that passes the user's token on), what each role can see through them. If the tools use the agent's own identity, every allowed persona sees the same data; the tests then prove access to the agent, not data trimming.
+
+**Setup:** copy `eval/personas.example.json` to `eval/personas.json`, create one identity per persona with a federated credential for each environment it runs in, give allowed personas **Foundry User** on that project (and whatever data access the role should have), and give denied personas nothing.
+
+## Continuous evaluation of live traffic
+
+The gates test a fixed dataset before release; continuous evaluation keeps scoring **real responses** afterwards. `eval/monitoring.json` sets the evaluators (Foundry built-ins, for example `builtin.task_adherence`, `builtin.violence`, `builtin.hate_unfairness`), the share of responses to score (`sampling_rate`, 10%), a cost cap (`max_hourly_runs`) and the environments (default `prod`).
+- **After each deploy** to those environments, the deploy job creates or updates one Foundry evaluation rule per agent (`agent-cicd-continuous-<agent>`, filtered to the agent's name). New versions are covered automatically; a change of evaluators starts a new evaluation so the history stays comparable. Results appear on the agent's **Monitor** tab in Foundry.
+- **Every day** the prod drift check summarizes the last 24 hours (`python -m agent_cicd.monitor --env prod --results`) and opens or updates a "Live quality" issue when an evaluator's pass rate drops below its `alert_below`.
+- A problem setting up the rule is reported but doesn't undo a healthy deploy. Delete `monitoring.json` to turn it off; set `"enabled": false` to pause the rule.
+
+The Foundry project's managed identity needs **Foundry User** on the Foundry resource for evaluation rules to run (see [One-time setup](#one-time-setup)). The judge model is the environment's `judge_deployment`. Choose evaluators that suit the agent: `builtin.intent_resolution` marks correct refusals ("outside my scope", "No source found") as failures, so it raises false alarms for agents that must refuse often.
+
 ## Approval packet
 
 `release_report.py` merges every gate report (G2 for dev and test, G3, G4) into one packet:
@@ -264,6 +296,7 @@ The packet shows:
 - cases blocked by Azure safety filters (counted as safe);
 - document pass rates by each `slices` field;
 - red-team results by category, with contradictions;
+- identity persona results per environment (who may use the agent, and what each persona saw), when `eval/personas.json` is set up;
 - **attack samples** for the reviewers to check themselves: every attack counted as successful, then up to 5 per category where the service flag and the evaluator score disagree, then 2 defended attacks per category. Each shows the category, technique, the agent's response, and the evaluator's score and reasoning. Foundry hides the prompts of cloud red-team scans, and the packet says so;
 - a checklist for each sign-off role;
 - the **Responsible AI scorecard**: each Microsoft RAI principle with its evidence (reliability & safety: behavior, correctness, groundedness and red team; privacy & security: `pii_leak`, protected material and G2; transparency: citations). Fairness, inclusiveness and accountability show 👤 HUMAN: a person judges them at sign-off;
@@ -302,6 +335,8 @@ The approval is the GitHub environment, not the 👍: a rating can't block anyth
 
 It closes the issue when prod matches again.
 
+The same run reads the last 24 hours of [continuous evaluation](#continuous-evaluation-of-live-traffic) scores and opens or updates a "Live quality" issue when a pass rate is below `alert_below` in `monitoring.json`.
+
 ## Rollback
 
 - **Automatic, during a release:** when the new prod version fails its smoke checks, or a hosted version never becomes active, the prod deploy recreates the previous version as the newest one. The release run fails, so the drift check keeps the previous release as its reference.
@@ -334,22 +369,26 @@ cicd/
     eval/smoke.json       post-deploy smoke checks
     eval/uat.json         UAT evidence rules (minimum ratings, thumbs-up rate)
     eval/harvest.json     trace harvest settings
+    eval/criteria.md      plain-language criteria for drafting test cases
+    eval/monitoring.json  continuous evaluation of live traffic (evaluators, sampling, alert levels)
+    eval/personas.example.json  identity persona tests; rename to personas.json once the identities exist
   agents/my-hosted-agent/ hosted-agent template: agent.json (kind "hosted"), config/ (+ container_registry), eval/,
                           policy.json, governance.json, src/ (your code and Dockerfile)
   policies/presets/       canada-strict, eu-data-zone, us-standard, permissive
   agent_cicd/             deploy, smoke, quality_gate, redteam_gate, policy_gate, uat_evidence, release_decision,
-                          release_report, drift, promote, harvest, image (hosted build info, promotion by digest)
+                          release_report, drift, promote, harvest, image (hosted build info, promotion by digest),
+                          draft_cases (criteria → test cases), monitor (continuous evaluation), persona_gate
                           + pure gate logic (gates.py)
                           + generate (pipeline.yaml → workflows and settings) with its templates/
                           + builder (local web page for pipeline.yaml) with its builder_ui/
   tests/                  offline unit tests (fixtures in tests/fixtures)
 .github/workflows/        generated per agent from its pipeline.yaml, except agent-deploy.yml:
   my-agent-release.yml    the pipeline for one agent (prompt or hosted)
-  agent-deploy.yml        reusable deploy, shared by every agent (G2 → hosted: build, scan, push → create version → record → smoke → optional rollback)
-  my-agent-prod-drift-check.yml      scheduled: prod vs the last release
+  agent-deploy.yml        reusable deploy, shared by every agent (G2 → hosted: build, scan, push → create version → record → smoke → persona tests → optional rollback → continuous evaluation rule)
+  my-agent-prod-drift-check.yml      scheduled: prod vs the last release, and live-traffic quality
   my-agent-rollback-prod.yml         manual: restore an earlier released prod version (release manager approves)
   my-agent-promote-portal-agent.yml  manual: agent version built in the Foundry portal → pull request (prompt agents)
-  my-agent-harvest-traces.yml        manual or scheduled: real conversations → candidate test cases → pull request
+  my-agent-harvest-traces.yml        manual or scheduled: real conversations or eval/criteria.md → candidate test cases → pull request
 .github/scripts/release-issue.sh     posts a report to the release's approval issue
 .github/scripts/build-scan-image.sh  hosted agents: build the image, Trivy scan, SBOM
 ```
@@ -380,7 +419,9 @@ cicd/
    - Each Foundry project's managed identity needs **AcrPull** on its environment's registry, or the hosted version fails to start.
    - The dev pipeline identity needs **AcrPush** on the dev registry. With separate registries, the test and prod identities need **Container Registry Data Importer and Data Reader** (or a role with `Microsoft.ContainerRegistry/registries/importImage/action`; AcrPush is not enough for `az acr import`) on their own registry, and **AcrPull** on the registry they import from (dev for test, test for prod). With one shared registry, nothing is copied.
    - All identities need **Reader** on the registries, so G2 can read their regions.
-7. **Optional.** Add an environment secret `TEAMS_WEBHOOK_URL` for the Teams card. Set the repository variable `ENABLE_PROD_DRIFT_CHECK` to `true` once prod is live.
+7. **Continuous evaluation (`eval/monitoring.json`).** Give each project's managed identity **Foundry User** on the Foundry **resource**; without it, creating the evaluation rule fails with "The project managed identity could not access the project". Role assignments can take several minutes to apply.
+8. **Identity persona tests (optional, `eval/personas.json`).** One identity per persona with a federated credential for each environment it is tested in; *Foundry User* on that project for allowed personas, nothing for denied ones. See [Identity persona tests](#identity-persona-tests).
+9. **Optional.** Add an environment secret `TEAMS_WEBHOOK_URL` for the Teams card. Set the repository variable `ENABLE_PROD_DRIFT_CHECK` to `true` once prod is live.
 
 ## Day to day
 
@@ -394,6 +435,7 @@ cicd/
 | *Actions → my-agent-release → Run workflow* with `force_redteam` | dev → G3 → test → fresh red-team scan → packet, no sign-offs or prod |
 | *Run workflow* with `force_eval` | dev → a fresh G3 even if a passing one exists |
 | *Actions → my-agent-rollback-prod → Run workflow* from an earlier release tag | release manager approves `prod` → that release's version becomes the newest prod version → smoke checks → result on the release issue |
+| *Actions → my-agent-harvest-traces → Run workflow* with source `criteria` | Drafts test cases from `eval/criteria.md` and opens a PR for review (G1 blocks until each is reviewed) |
 
 A release reaches the sign-off reviewers in about an hour when a new red-team scan is needed, or a few minutes when the agent and tests are unchanged since the last passing runs. UAT then takes as long as the testers need: approvals wait up to 30 days.
 

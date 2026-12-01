@@ -166,11 +166,33 @@ jobs:
           python -m agent_cicd.smoke --agent-dir "${{ inputs.agent_dir }}" --env "${{ inputs.environment }}"
           --version "${{ steps.deploy.outputs.agent_version }}"
 
+      # Calls the new version as each test persona in eval/personas.json (test by default): who may use the agent
+      # and what each may see through its tools. A failure blocks the release (and rolls prod back).
+      - name: Identity persona tests
+        id: personas
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: >-
+          python -m agent_cicd.persona_gate --agent-dir "${{ inputs.agent_dir }}" --env "${{ inputs.environment }}"
+          --version "${{ steps.deploy.outputs.agent_version }}" --report "out/personas-${{ inputs.environment }}.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.personas.outcome != 'skipped'
+        with:
+          name: persona-report-${{ inputs.environment }}
+          path: cicd/out/personas-${{ inputs.environment }}.json
+          if-no-files-found: ignore
+
+      # Scores a sample of real responses in Foundry from now on (eval/monitoring.json; prod by default). A
+      # problem here is reported but does not undo a healthy deploy.
+      - name: Continuous evaluation of live traffic
+        continue-on-error: true
+        run: python -m agent_cicd.monitor --agent-dir "${{ inputs.agent_dir }}" --env "${{ inputs.environment }}"
+
       - name: Roll back to the previous version
-        # A failed smoke test, or a hosted version that was created but never became active.
+        # A failed smoke or persona test, or a hosted version that was created but never became active.
         if: >-
           failure() && inputs.rollback_on_smoke_failure && steps.deploy.outputs.previous_version != '' &&
-          (steps.smoke.outcome == 'failure' || steps.deploy.outcome == 'failure')
+          (steps.smoke.outcome == 'failure' || steps.personas.outcome == 'failure' || steps.deploy.outcome == 'failure')
         run: >-
           python -m agent_cicd.deploy --agent-dir "${{ inputs.agent_dir }}" --env "${{ inputs.environment }}"
           --rollback-to "${{ steps.deploy.outputs.previous_version }}"

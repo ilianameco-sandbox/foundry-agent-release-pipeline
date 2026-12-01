@@ -1,4 +1,5 @@
-# Trace harvest: real conversations -> candidate test cases -> pull request for human review.
+# Candidate test cases -> pull request for human review. Two sources: real conversations from App Insights
+# (traces, weekly once the agent has users) or plain-language criteria in eval/criteria.md (no traffic needed).
 # Candidates are appended to eval/dataset.jsonl with "needs_review": true; Gate 1a rejects that flag,
 # so nothing reaches the quality gate until a reviewer accepts (removes the flag) or deletes each case.
 # Generated from cicd/agents/{= agent =}/pipeline.yaml by `python -m agent_cicd.generate`: edit that file, not this one.
@@ -12,12 +13,20 @@ on:
 {% endif %}
   workflow_dispatch:
     inputs:
+      source:
+        description: "traces = real conversations from App Insights; criteria = eval/criteria.md (no traffic needed)"
+        type: choice
+        options: [traces, criteria]
+        default: traces
       days:
-        description: Days of conversations to scan
+        description: Days of conversations to scan (traces)
         default: "7"
       max_candidates:
-        description: Maximum new cases per run
+        description: Maximum new cases per run (traces)
         default: "15"
+      per_criterion:
+        description: Cases to draft per criterion (criteria)
+        default: "3"
 
 permissions:
   id-token: write
@@ -59,23 +68,33 @@ jobs:
 
       - name: Harvest App Insights traces and draft cases
         id: harvest
+        if: inputs.source != 'criteria'
         run: >-
           python -m agent_cicd.harvest --agent-dir "$AGENT_DIR" --env dev
           --days "${{ inputs.days || '7' }}" --max-candidates "${{ inputs.max_candidates || '15' }}"
           --pr-body out/harvest-pr.md
 
+      - name: Draft cases from plain-language criteria (eval/criteria.md)
+        id: draft
+        if: inputs.source == 'criteria'
+        run: >-
+          python -m agent_cicd.draft_cases --agent-dir "$AGENT_DIR" --env dev
+          --per-criterion "${{ inputs.per_criterion || '3' }}" --pr-body out/harvest-pr.md
+
       - name: Open a pull request for review
-        if: steps.harvest.outputs.candidates != '0'
+        if: (steps.harvest.outputs.candidates || steps.draft.outputs.candidates || '0') != '0'
         env:
           GH_TOKEN: ${{ github.token }}
+          COUNT: ${{ steps.harvest.outputs.candidates || steps.draft.outputs.candidates }}
+          ORIGIN: ${{ inputs.source == 'criteria' && 'plain-language criteria' || 'real conversations' }}
         run: |
           branch="harvest/$(date -u +%Y%m%d)-${{ github.run_id }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
           git add "$AGENT_DIR/eval/dataset.jsonl"
-          git commit -m "Harvest ${{ steps.harvest.outputs.candidates }} candidate test case(s) from conversations"
+          git commit -m "Draft $COUNT candidate test case(s) from $ORIGIN"
           git push origin "$branch"
           gh pr create --base main --head "$branch" \
-            --title "Review ${{ steps.harvest.outputs.candidates }} candidate test case(s) from real conversations" \
+            --title "Review $COUNT candidate test case(s) from $ORIGIN" \
             --body-file out/harvest-pr.md

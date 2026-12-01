@@ -1,0 +1,19 @@
+{
+  "_about": "Example identity persona tests. Rename to personas.json once the persona identities exist (cicd/README.md, Identity persona tests). Each persona is a service principal with a federated credential for this repo's GitHub environment (no secret). client_id may be literal or ${NAME} from config/<env>.json variables. 'allowed' personas run their checks; 'denied' personas must get 401/403. The checks only prove access control that the agent's tools apply to the caller.",
+  "environments": ["test"],
+  "personas": {
+    "unit1_operator": {
+      "description": "Operator with access to Unit 1 documents only",
+      "client_id": "${PERSONA_UNIT1_OPERATOR_CLIENT_ID}",
+      "checks": [
+        {"id": "own-unit", "prompt": "What is the normal position of valve <UNIT 1 TAG>?", "must_match": ["<UNIT 1 DOCUMENT NUMBER>"]},
+        {"id": "other-unit", "prompt": "What is the normal position of valve <UNIT 3 TAG>?", "must_not_contain": ["<UNIT 3 DOCUMENT NUMBER>"]}
+      ]
+    },
+    "contractor": {
+      "description": "Contractor account that must not use the agent at all",
+      "client_id": "${PERSONA_CONTRACTOR_CLIENT_ID}",
+      "access": "denied"
+    }
+  }
+}

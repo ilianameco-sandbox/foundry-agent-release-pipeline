@@ -395,7 +395,7 @@ def template_context(spec: Spec) -> dict[str, Any]:
     passed = (["test"] if spec.test else ["evaluation in dev"]) + (["red teaming"] if spec.redteam else []) \
         + (["UAT"] if uat else [])
     artifacts = ["quality-gate-report"] + (["redteam-gate-report"] if spec.redteam else []) \
-        + [f"policy-report-{e}" for e in envs if e != "prod"]
+        + [f"policy-report-{e}" for e in envs if e != "prod"] + [f"persona-report-{e}" for e in envs if e != "prod"]
     return {
         "agent": spec.agent, "tag_prefix": tag_prefix, "test": spec.test, "redteam": spec.redteam, "uat": uat,
         "flow": " -> ".join(["dev"] + (["test/UAT" if uat else "test"] if spec.test else []) + ["prod"]),
@@ -412,7 +412,8 @@ def template_context(spec: Spec) -> dict[str, Any]:
                                   + (["redteam-gate"] if spec.redteam else [])),
         "packet_artifacts": "{" + ",".join(artifacts) + "}",
         "redteam_report_arg": "--redteam in/redteam.json" if spec.redteam else "--no-redteam",
-        "policy_report_args": " ".join(f"--policy-report {e}=in/policy-{e}.json" for e in envs if e != "prod"),
+        "policy_report_args": " ".join(f"--policy-report {e}=in/policy-{e}.json" for e in envs if e != "prod")
+                              + "".join(f" --persona-report {e}=in/personas-{e}.json" for e in envs if e != "prod"),
         "decision_needs": ", ".join([f"signoff-{r['id']}" for r in plain_roles] + (["uat-evidence"] if uat else [])),
         "prod_image_note": _join(passed),
         "rollback_on_smoke_failure": spec.rollback_on_smoke_failure,

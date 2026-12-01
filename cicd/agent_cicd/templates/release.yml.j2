@@ -12,7 +12,7 @@
 #   --  deploy-test       release tags{% if redteam %} (or manual force_redteam){% endif %}: the release candidate goes to the test/UAT project
 {% endif %}
 {% if redteam %}
-#   G4  redteam-gate      AI red teaming of the {= redteam_env =} version (identity persona tests are not built yet)
+#   G4  redteam-gate      AI red teaming of the {= redteam_env =} version (identity persona tests run in each deploy: eval/personas.json)
 {% endif %}
 #   --  release-packet    one approval packet: every gate, residency findings, Responsible AI scorecard
 #   G5  signoff-*         release tags: each role approves its own GitHub environment ({= signoff_titles =});
@@ -102,6 +102,8 @@ jobs:
 {% endif %}
           python -m agent_cicd.smoke --agent-dir "$AGENT_DIR" --env dev --validate-only
           python -m agent_cicd.policy_gate --agent-dir "$AGENT_DIR" --validate-only
+          python -m agent_cicd.monitor --agent-dir "$AGENT_DIR" --validate-only
+          python -m agent_cicd.persona_gate --agent-dir "$AGENT_DIR" --validate-only
 {% if uat %}
           python -m agent_cicd.uat_evidence --agent-dir "$AGENT_DIR" --validate-only
 {% endif %}
