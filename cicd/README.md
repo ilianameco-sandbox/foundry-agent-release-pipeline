@@ -157,14 +157,17 @@ A hosted agent is your own code (Microsoft Agent Framework, LangGraph, or any fr
 
 ### To verify on the first live run
 
-The hosted path is unit-tested and dry-run validated. Deploy and smoke checks have been proven against a live Foundry project (dev); release one hosted agent through non-production Foundry projects and check the rest:
+The hosted path is unit-tested and dry-run validated, and a hosted agent (Microsoft Agent Framework, hybrid search tool) has been released through live dev and test Foundry projects with these results:
 
-- [ ] **Evaluation (G3) and red teaming (G4) can target a hosted version** (`azure_ai_agent` target with name and version).
+- [x] **Evaluation (G3) can target a hosted version** (`azure_ai_agent` target with name and version): two suites, 118 cases, against the dev version. It caught a real gap (a must-pass privacy case) that a rule in the agent's instructions fixed.
+- [ ] **Red teaming (G4) can target a hosted version.**
 - [x] **Smoke checks reach the new version.** Hosted agents answer only on their own endpoint (`{project}/agents/{name}/endpoint/protocols/openai`), so `smoke.py` opens it with `get_openai_client(agent_name=…)` (a preview operation) and still pins the version with `agent_reference`; an unknown version returns 404, so the pin is honored.
+- [x] **Promotion by digest with one shared registry:** test ran the exact digest dev built, with nothing copied.
+- [x] **Creating the agent in a new project** (its first version in test) works, and it becomes active in under a minute.
 - [ ] **UAT ratings and trace harvesting find hosted traces.** Both read `invoke_agent` spans from App Insights `dependencies`; hosted agents also log to `requests` (`azure.ai.agentserver.*`), so the KQL may need that table.
 - [ ] **A rebuilt identical commit** creates a new version only when the digest changes. Docker builds are rarely byte-identical, so expect one new version per release.
-- [ ] **Registry permissions:** the Foundry project's identity pulls from the registry with **AcrPull** (proven in dev); still check that each pipeline identity can import into each environment's registry.
-- [x] **Runtime identity:** each hosted agent gets its own Entra identity (`instance_identity` on the version). Grant it data roles on what its code reads (for example **Search Index Data Reader**); model calls through the project worked without an extra role. Protocol `responses` version `2.0.0` works with `agent-framework-foundry-hosting`.
+- [ ] **Separate registries per environment:** each pipeline identity can import into its environment's registry (not exercised with one shared registry).
+- [x] **Runtime identity:** each hosted agent gets its own Entra identity **per project** (`instance_identity` on the version; the same across versions). Grant it data roles on what its code reads (for example **Search Index Data Reader**); model calls through the project worked without an extra role. Because the identity only exists once the agent is created, **the first deploy to a new environment fails its smoke checks** if the code reads data: grant the role to the identity shown on the new version, then re-run the deploy. Protocol `responses` version `2.0.0` works with `agent-framework-foundry-hosting`.
 
 ## G1: code & security
 
@@ -262,7 +265,7 @@ Each check gets `attempts` tries. If any check still fails, the deploy fails, an
 ## Identity persona tests
 
 Red teaming shows the agent resists attacks; it doesn't show that **the right people see the right things**. Persona tests call the new version as different test identities, right after its smoke checks, in the environments listed in `eval/personas.json` (default `test`).
-- **A persona** is a user-assigned managed identity (or app registration) for one role, such as "Unit 1 operator" or "contractor", with a federated credential for this repo's GitHub environment (`repo:<owner>/<repo>:environment:test`). No secret is stored: each persona signs in with the job's OIDC token.
+- **A persona** is a user-assigned managed identity (or app registration) for one role, such as "Unit 1 operator" or "contractor", with a federated credential for this repo's GitHub environment. Use the same subject as the pipeline identity for that environment: new repos get the immutable form `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:test`. No secret is stored: each persona signs in with the job's OIDC token, and a persona that can't sign in fails the gate (it never counts as "refused").
 - **`"access": "allowed"`** (the default): the persona runs its checks, each a prompt with `must_match` (regexes) and `must_not_contain` (text), as in the smoke checks. Use them to prove what each role may and may not see.
 - **`"access": "denied"`**: every call must fail with 401 or 403. An answer fails the test.
 - `client_id` is the identity's client ID, literal or `${NAME}` from `config/<env>.json` `variables`.

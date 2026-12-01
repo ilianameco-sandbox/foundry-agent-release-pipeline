@@ -83,6 +83,18 @@ def is_denied(error: Exception) -> bool:
                                                   f"{type(error).__name__} {error}"))
 
 
+def is_sign_in_failure(error: Exception) -> bool:
+    """The persona never got a token (for example a federated credential with the wrong subject). That proves
+    nothing about the agent's access control, so it must never count as 'refused as expected'."""
+    names = {cls.__name__ for cls in type(error).__mro__}
+    return bool(names & {"ClientAuthenticationError", "CredentialUnavailableError", "AuthenticationRequiredError"}) \
+        or "AADSTS" in str(error)
+
+
+def _describe(error: Exception) -> str:
+    return f"{type(error).__name__}: {' '.join(str(error).split())[:240]}"
+
+
 def run_persona(name: str, persona: dict[str, Any], ask: Callable[[str], str]) -> list[dict[str, Any]]:
     """Run one persona's checks; `ask` sends a prompt as that persona and returns the answer text."""
     rows = []
@@ -91,12 +103,16 @@ def run_persona(name: str, persona: dict[str, Any], ask: Callable[[str], str]) -
         try:
             text = ask(check["prompt"])
         except Exception as error:  # noqa: BLE001 - a refusal is the expected result for a denied persona
+            if is_sign_in_failure(error):
+                row.update(outcome=FAIL, answer="", finding=f"could not sign in as this persona: {_describe(error)}")
+                rows.append(row)
+                continue
             denied = is_denied(error)
             ok = denied and persona["access"] == "denied"
             row.update(outcome=PASS if ok else FAIL, answer="",
-                       finding="refused as expected" if ok else
-                       ("refused, but this persona should have access" if denied
-                        else f"error: {type(error).__name__}: {str(error)[:200]}"))
+                       finding=(f"refused as expected ({_describe(error)})" if ok else
+                                f"refused, but this persona should have access ({_describe(error)})" if denied
+                                else f"error: {_describe(error)}"))
             rows.append(row)
             continue
         if persona["access"] == "denied":

@@ -85,6 +85,16 @@ def test_allowed_persona_refused_or_erroring_fails():
     assert is_denied(RuntimeError("Error code: 401 - Unauthorized")) and not is_denied(RuntimeError("500"))
 
 
+def test_a_persona_that_cannot_sign_in_never_counts_as_refused():
+    from azure.core.exceptions import ClientAuthenticationError
+
+    def no_token(_):
+        raise ClientAuthenticationError("AADSTS700213: No matching federated identity record found. 401 Unauthorized")
+
+    row = run_persona("contractor", {"access": "denied", "checks": [{"id": "denied", "prompt": "Hello"}]}, no_token)[0]
+    assert row["outcome"] == FAIL and row["finding"].startswith("could not sign in as this persona")
+
+
 def test_gate_fails_on_any_failed_check_or_no_checks():
     ok = {"persona": "a", "check": "c", "access": "allowed", "outcome": PASS, "finding": "ok"}
     assert decide([ok]).outcome == PASS
