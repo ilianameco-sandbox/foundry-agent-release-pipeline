@@ -1,7 +1,9 @@
 import json
+import sys
 
 import pytest
 
+from agent_cicd import monitor
 from agent_cicd.monitor import criteria_for, load_monitoring, names, summarize_runs
 
 CONFIG = {
@@ -63,3 +65,17 @@ def test_live_pass_rate_below_alert_floor_is_flagged():
 def test_no_traffic_raises_no_alert():
     summary = summarize_runs([], CONFIG)
     assert summary["alerts"] == [] and all(r["pass_rate"] is None for r in summary["rows"])
+
+
+def test_hosted_agent_is_skipped_without_calling_foundry(tmp_path, monkeypatch, capsys):
+    agent_dir = write(tmp_path, CONFIG)
+    (agent_dir / "agent.json").write_text(json.dumps({"kind": "hosted"}), encoding="utf-8")
+
+    def no_foundry(*args, **kwargs):
+        raise AssertionError("Foundry must not be called for a hosted agent")
+
+    monkeypatch.setattr(monitor, "render_agent", no_foundry)
+    monkeypatch.setattr(monitor, "project_client", no_foundry)
+    monkeypatch.setattr(sys, "argv", ["monitor", "--agent-dir", str(agent_dir), "--env", "prod"])
+    assert monitor.main() == 0
+    assert "prompt agents only" in capsys.readouterr().out

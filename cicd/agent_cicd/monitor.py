@@ -6,6 +6,7 @@ version is covered without anyone setting it up in the portal. Results appear on
 daily prod check reads them with `--results` and flags any evaluator whose pass rate drops below `alert_below`.
 
 The Foundry project's managed identity needs the Foundry User role on its own project (see cicd/README.md).
+Foundry evaluation rules cover prompt agents only; for hosted agents this reports that and changes nothing.
 
 Examples:
   python -m agent_cicd.monitor --agent-dir agents/my-agent --env prod
@@ -23,10 +24,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .definition import render_agent
+from .definition import agent_kind, render_agent
 from .foundry import add_summary, project_client, set_outputs, to_plain, write_report
 
 ENVIRONMENTS = ("dev", "test", "prod")
+UNSUPPORTED_KIND = ("Continuous evaluation is skipped: Foundry evaluation rules support prompt agents only, not {kind} "
+                    "agents. Remove eval/monitoring.json, or score live traffic another way (see cicd/README.md).")
 # Evaluators that score with a judge model; the safety evaluators use the Foundry service instead.
 JUDGE_FREE = {"builtin.violence", "builtin.sexual", "builtin.self_harm", "builtin.hate_unfairness",
               "builtin.protected_material", "builtin.indirect_attack", "builtin.code_vulnerability"}
@@ -178,6 +181,12 @@ def main() -> int:
     config = load_monitoring(args.agent_dir)
     if config is None:
         print("No eval/monitoring.json: continuous evaluation is off for this agent")
+        return 0
+    kind = agent_kind(args.agent_dir)
+    if kind != "prompt":
+        message = UNSUPPORTED_KIND.format(kind=kind)
+        print(f"::warning::{message}")
+        add_summary(f"{message}\n")
         return 0
     if args.validate_only:
         print(f"monitoring.json is valid: {', '.join(config['evaluators'])} on {', '.join(config['environments'])}, "

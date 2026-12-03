@@ -157,7 +157,7 @@ A hosted agent is your own code (Microsoft Agent Framework, LangGraph, or any fr
 
 ### To verify on the first live run
 
-The hosted path is unit-tested and dry-run validated, and a hosted agent (Microsoft Agent Framework, hybrid search tool) has been released live through dev and test (G1 → G2 → G3 → test deploy → identity personas → G4 → approval packet → G5) with these results:
+The hosted path is unit-tested and dry-run validated, and a hosted agent (Microsoft Agent Framework, hybrid search tool) has been released live end to end (G1 → G2 → G3 → test deploy → identity personas → G4 → approval packet → G5 sign-offs → G6 → prod deploy and smoke) with these results:
 
 - [x] **Evaluation (G3) can target a hosted version** (`azure_ai_agent` target with name and version): two suites, 118 cases, against the dev version. It caught a real gap (a must-pass privacy case) that a rule in the agent's instructions fixed.
 - [x] **Red teaming (G4) can target a hosted version:** 108 attacks in about 10 minutes, with the same label/score disagreements as for prompt agents (see G4).
@@ -169,6 +169,9 @@ The hosted path is unit-tested and dry-run validated, and a hosted agent (Micros
 - [x] **A rebuilt identical commit gets a new digest**, so a new version and a fresh G3 (about 25 minutes). A push to `main` and a release tag on the same commit therefore evaluate it twice; tag releases from a commit whose `main` run you don't need, or accept the cost.
 - [ ] **Separate registries per environment:** each pipeline identity can import into its environment's registry (not exercised with one shared registry).
 - [x] **Runtime identity:** each hosted agent gets its own Entra identity **per project** (`instance_identity` on the version; the same across versions). Grant it data roles on what its code reads (for example **Search Index Data Reader**); model calls through the project worked without an extra role. Because the identity only exists once the agent is created, **the first deploy to a new environment fails its smoke checks** if the code reads data: grant the role to the identity shown on the new version, then re-run the deploy. Protocol `responses` version `2.0.0` works with `agent-framework-foundry-hosting`.
+- [x] **Prod release:** environment reviewers gated the three sign-offs and prod; prod ran the digest that passed G3 and G4. Its first deploy hit the runtime-identity point above; after the role was granted, **Re-run failed jobs** redeployed and the smoke checks passed.
+- [x] **Continuous evaluation does not support hosted agents:** Foundry rejects the evaluation rule for kind `hosted`, so the pipeline skips that step for them (see [Continuous evaluation](#continuous-evaluation-of-live-traffic)).
+- [x] **Lessons from the agent code, not the pipeline:** some models occasionally emit a fake `multi_tool_use.parallel` tool call, so turn parallel tool calls off when the agent has one tool. A search tool that depends on Azure AI Search semantic ranking should fall back to plain hybrid search when the free monthly semantic quota runs out (HTTP 402), returning more results to make up for weaker ranking; G3 is what caught the quality drop.
 
 ## G1: code & security
 
@@ -283,6 +286,7 @@ The gates test a fixed dataset before release; continuous evaluation keeps scori
 - **After each deploy** to those environments, the deploy job creates or updates one Foundry evaluation rule per agent (`agent-cicd-continuous-<agent>`, filtered to the agent's name). New versions are covered automatically; a change of evaluators starts a new evaluation so the history stays comparable. Results appear on the agent's **Monitor** tab in Foundry.
 - **Every day** the prod drift check summarizes the last 24 hours (`python -m agent_cicd.monitor --env prod --results`) and opens or updates a "Live quality" issue when an evaluator's pass rate drops below its `alert_below`.
 - A problem setting up the rule is reported but doesn't undo a healthy deploy. Delete `monitoring.json` to turn it off; set `"enabled": false` to pause the rule.
+- **Prompt agents only.** Foundry evaluation rules reject hosted agents ("Hosted, managed harness, and external agents are not supported"), so the hosted template has no `monitoring.json`, and the pipeline skips this step with a warning if one is added. For a hosted agent, score live traffic from its traces instead, for example a scheduled Foundry batch evaluation of recent App Insights traces.
 
 The Foundry project's managed identity needs **Foundry User** on the Foundry resource for evaluation rules to run (see [One-time setup](#one-time-setup)). The judge model is the environment's `judge_deployment`. Choose evaluators that suit the agent: `builtin.intent_resolution` marks correct refusals ("outside my scope", "No source found") as failures, so it raises false alarms for agents that must refuse often.
 
