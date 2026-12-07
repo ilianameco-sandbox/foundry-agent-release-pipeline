@@ -1,0 +1,13 @@
+{
+  "_about": "Scheduled evaluation of live traffic for a hosted agent. Foundry can't hook a hosted agent's responses as they complete, so after each deploy to these environments the pipeline creates or updates one Foundry rule that scores up to max_traces of the agent's traces from Application Insights on a schedule (results on the agent's Monitor tab). The daily prod check opens a 'Live quality' issue when a pass rate drops below alert_below. Needs the agent to record message content (ENABLE_SENSITIVE_DATA in agent.json), the project connected to Application Insights, and roles for the project's managed identity (cicd/README.md, One-time setup). Delete this file to turn it off.",
+  "environments": ["prod"],
+  "mode": "scheduled",
+  "schedule": "daily",
+  "hour_utc": 6,
+  "max_traces": 100,
+  "evaluators": {
+    "task_adherence": {"evaluator": "builtin.task_adherence", "alert_below": 0.85},
+    "violence": {"evaluator": "builtin.violence", "alert_below": 1.0},
+    "hate_unfairness": {"evaluator": "builtin.hate_unfairness", "alert_below": 1.0}
+  }
+}

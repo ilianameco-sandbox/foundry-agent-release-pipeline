@@ -12,6 +12,7 @@
     }
   ],
   "environment_variables": {
-    "AZURE_AI_MODEL_DEPLOYMENT_NAME": "${MODEL_DEPLOYMENT}"
+    "AZURE_AI_MODEL_DEPLOYMENT_NAME": "${MODEL_DEPLOYMENT}",
+    "ENABLE_SENSITIVE_DATA": "true"
   }
 }

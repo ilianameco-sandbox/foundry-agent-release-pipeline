@@ -67,15 +67,65 @@ def test_no_traffic_raises_no_alert():
     assert summary["alerts"] == [] and all(r["pass_rate"] is None for r in summary["rows"])
 
 
-def test_hosted_agent_is_skipped_without_calling_foundry(tmp_path, monkeypatch, capsys):
-    agent_dir = write(tmp_path, CONFIG)
+def test_hosted_agent_defaults_to_scheduled_trace_evaluation(tmp_path):
+    hosted = {k: v for k, v in CONFIG.items() if k != "sampling_rate"}
+    config = load_monitoring(write(tmp_path, hosted), "hosted")
+    assert (config["mode"], config["schedule"], config["max_traces"]) == ("scheduled", "daily", 100)
+    with pytest.raises(ValueError, match="prompt agents only"):
+        load_monitoring(write(tmp_path, {**CONFIG, "mode": "continuous"}), "hosted")
+
+
+def test_scheduled_mode_maps_trace_fields_and_uses_its_own_rule():
+    config = {**CONFIG, "mode": "scheduled"}
+    criteria = criteria_for(config, "judge")
+    assert all(c["data_mapping"] == {"query": "{{item.query}}", "response": "{{item.response}}"} for c in criteria)
+    assert names("My Agent", criteria, "scheduled")[1] == "agent-cicd-scheduled-my-agent"
+
+
+@pytest.mark.parametrize("schedule, lookback, trigger", [
+    ("hourly", 1, {"type": "Recurrence", "interval": 1, "schedule": {"type": "Hourly"}}),
+    ("daily", 24, {"type": "Recurrence", "interval": 1, "timeZone": "UTC", "schedule": {"type": "Daily", "hours": [6]}}),
+])
+def test_each_scheduled_run_scores_one_interval_of_traces(schedule, lookback, trigger):
+    config = {**CONFIG, "mode": "scheduled", "schedule": schedule, "hour_utc": 6, "max_traces": 50, "enabled": True}
+    body = monitor.scheduled_rule_body("my-agent", "eval_1", config)
+    assert body["eventType"] == "timerTrigger" and body["schedule"] == trigger
+    assert body["action"]["source"] == {"type": "azure_ai_traces", "agent_name": "my-agent",
+                                        "lookback_hours": lookback, "max_traces": 50}
+
+
+class _Response:
+    def __init__(self, status_code, body):
+        self.status_code, self._body = status_code, body
+
+    def json(self):
+        return self._body
+
+    def text(self):
+        return json.dumps(self._body)
+
+
+class _RuleClient:
+    def __init__(self, statuses):
+        self.statuses, self.methods = list(statuses), []
+
+    def send_request(self, request):
+        self.methods.append(request.method)
+        return _Response(201 if request.method == "PUT" else 200, {"provisioningStatus": self.statuses.pop(0)})
+
+
+def test_scheduled_rule_waits_for_provisioning(monkeypatch):
+    monkeypatch.setattr(monitor.time, "sleep", lambda _: None)
+    client = _RuleClient(["Creating", "Succeeded"])
+    monitor._put_scheduled_rule(client, "rule", {})
+    assert client.methods == ["PUT", "GET"]
+    with pytest.raises(RuntimeError, match="Failed"):
+        monitor._put_scheduled_rule(_RuleClient(["Failed"]), "rule", {})
+
+
+def test_scheduled_mode_reports_its_coverage(tmp_path, monkeypatch, capsys):
+    agent_dir = write(tmp_path, {**CONFIG, "mode": "scheduled", "schedule": "hourly", "max_traces": 20})
     (agent_dir / "agent.json").write_text(json.dumps({"kind": "hosted"}), encoding="utf-8")
-
-    def no_foundry(*args, **kwargs):
-        raise AssertionError("Foundry must not be called for a hosted agent")
-
-    monkeypatch.setattr(monitor, "render_agent", no_foundry)
-    monkeypatch.setattr(monitor, "project_client", no_foundry)
-    monkeypatch.setattr(sys, "argv", ["monitor", "--agent-dir", str(agent_dir), "--env", "prod"])
+    monkeypatch.setattr(sys, "argv", ["monitor", "--agent-dir", str(agent_dir), "--validate-only"])
     assert monitor.main() == 0
-    assert "prompt agents only" in capsys.readouterr().out
+    assert "up to 20 traces every hour" in capsys.readouterr().out
